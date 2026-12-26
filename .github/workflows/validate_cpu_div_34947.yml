@@ -1,0 +1,88 @@
+# One-shot fork-only evidence for CPU Div issue #34947. Do not merge into the fix.
+name: Validate CPU Div 34947
+on:
+  push:
+    branches: [validation/cpu-div-optester-34947]
+    paths: [.github/workflows/validate_cpu_div_34947.yml]
+permissions:
+  contents: read
+
+jobs:
+  native-optester:
+    if: github.repository == 'Pasukalu/onnxruntime'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout validation snapshot
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact fix and isolated workflow
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 14d3c765901665b660bd8039abe92b053b6d6175
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/validate_cpu_div_34947.yml
+          git log -2 --oneline
+          df -h .
+          free -h
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - name: Prepare build tools in isolated environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/ort-venv"
+          source "$RUNNER_TEMP/ort-venv/bin/activate"
+          python -m pip install --disable-pip-version-check cmake==3.31.8 ninja -r tools/ci_build/github/linux/python/requirements.txt
+          python --version
+          cmake --version
+          ninja --version
+          c++ --version
+      - name: Build official native CPU provider test target
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/ort-venv/bin/activate"
+          python tools/ci_build/build.py \
+            --build_dir "$RUNNER_TEMP/ort-div-build" --config Release \
+            --cmake_generator Ninja --update --build --parallel 3 \
+            --skip_submodule_sync --skip_pip_install --target onnxruntime_provider_test \
+            --disable_contrib_ops --disable_ml_ops --compile_no_warning_as_error \
+            --cmake_extra_defines "CMAKE_C_FLAGS_RELEASE=-O1 -DNDEBUG" "CMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG"
+          df -h .
+          test -x "$RUNNER_TEMP/ort-div-build/Release/onnxruntime_provider_test"
+      - name: Execute MathOpTest.Div regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/ort-div-build/Release"
+          ./onnxruntime_provider_test --gtest_filter='MathOpTest.Div*' --gtest_output="xml:$RUNNER_TEMP/div-optester.xml" | tee "$RUNNER_TEMP/div-optester.log"
+      - name: Show and validate native test XML
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f "$RUNNER_TEMP/div-optester.xml" ]; then
+            echo "No native test XML: build was interrupted or test process did not finish." >&2
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/div-optester.xml"
+          python - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          root = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "div-optester.xml").getroot()
+          cases = {case.attrib["name"]: case for case in root.iter("testcase")
+                   if case.attrib.get("classname") == "MathOpTest" and case.attrib["name"].startswith("Div")}
+          required = {"Div_int32_signed_overflow", "Div_int64_signed_overflow"}
+          assert required <= cases.keys(), "Required native regression cases did not execute"
+          for case in cases.values():
+              assert case.attrib.get("status") == "run", "Non-run test"
+              assert not any(case.find(tag) is not None for tag in ("failure", "error", "skipped")), case.attrib["name"]
+          print(f"Verified {len(cases)} MathOpTest.Div* native cases; both signed overflow regressions present and passed.")
+          PY
