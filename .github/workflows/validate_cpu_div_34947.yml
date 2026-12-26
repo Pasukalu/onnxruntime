@@ -16,15 +16,15 @@ jobs:
       - name: Checkout validation snapshot
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Verify exact fix and isolated workflow
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 14d3c765901665b660bd8039abe92b053b6d6175
-          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/validate_cpu_div_34947.yml
-          git log -2 --oneline
+          git merge-base --is-ancestor 14d3c765901665b660bd8039abe92b053b6d6175 HEAD
+          test "$(git diff --name-only 14d3c765901665b660bd8039abe92b053b6d6175 HEAD)" = .github/workflows/validate_cpu_div_34947.yml
+          git log -3 --oneline
           df -h .
           free -h
       - name: Set up Python
@@ -37,7 +37,7 @@ jobs:
           set -euo pipefail
           python -m venv "$RUNNER_TEMP/ort-venv"
           source "$RUNNER_TEMP/ort-venv/bin/activate"
-          python -m pip install --disable-pip-version-check cmake==3.31.8 ninja -r tools/ci_build/github/linux/python/requirements.txt
+          python -m pip install --disable-pip-version-check cmake==3.31.10 ninja numpy==2.4.2 protobuf==6.33.6 flatbuffers packaging pyyaml
           python --version
           cmake --version
           ninja --version
